@@ -1,4 +1,4 @@
-# Hermes — US Market Intelligence v0.4.0
+# Hermes — US Market Intelligence v0.4.1
 
 미국 증시를 위한 독립형 리서치 터미널. 한국 주식 정보 서비스의 시장 기록 기능을 참고하되, UI는 자체 설계하였다. **상용 운영 전 검증용 MVP이며 실제 데이터 계약/인증은 포함되지 않는다.**
 
@@ -8,7 +8,7 @@
 3. 기본값은 실제 모드이며, 데이터가 없으면 빈 상태로 표시된다. 상단 모드 버튼으로 합성 데모를 선택할 수 있다.
 4. 실제 수집: `config.example.json`을 `config.json`으로 복사하고 아래 항목을 본인 계정으로 설정한 뒤 재시작.
    - Alpaca: `alpaca_key`, `alpaca_secret`, `alpaca_feed` (iex 또는 권한 있는 sip)
-   - X: `x_bearer`, `x_query` (Recent Search 권한)
+   - 무료 공개 읽기 API: Bluesky, Mastodon, Hacker News, GDELT (기본 활성화, 설정 화면에서 개별 해제)
    - Reddit: `reddit_token` (승인된 OAuth access token, 만료시 교체)
    - Instagram: `instagram_token`, `instagram_user_id`, `instagram_hashtag_ids` (허가된 Meta 앱/해시태그)
    - Bloomberg 및 기타 매체: 계약 또는 허락된 RSS/Atom 피드의 URL을 feeds에 추가. Stocktwits/Seeking Alpha 등은 원문 링크 탐색만 제공.
@@ -21,7 +21,7 @@
 - 116개 테마, 444개의 선별 주식 심볼 + 25개 주요 ETF. universe.json은 큐레이션 목록(시점·기업명·거래소 검증 및 상장/티커 변경 관리는 추후 필요)이다. 추가 종목은 config.json의 additional_symbols.
 - 가격, 전일 대비 등락률, 거래량, 추정 거래대금, 5일 평균 대비 거래량, 이전 20거래일 고점 돌파.
 - 테마 동일가중 평균, 최근 5/10/20거래일 히트맵, 테마/종목 맵, 종목 일봉 차트, 상승·하락·급등 집계.
-- 뉴스/공식 보도/공시/커뮤니티 필터 및 원문, 소스 상태. Alpaca News, 사용자 설정 RSS, X/Reddit/Instagram 조건부 어댑터. 소셜은 사실로 검증된 뉴스가 아님.
+- 뉴스/공식 보도/공시/커뮤니티 필터 및 원문, 소스 상태. Alpaca News, 사용자 설정 RSS, Bluesky·Mastodon·Hacker News·GDELT 공개 어댑터 및 Reddit/Instagram 조건부 어댑터. 소셜은 사실로 검증된 뉴스가 아님.
 - 급등 후 다음날 종가 통계(+5% 기준), ±10% 이벤트 최초 **관측** 및 스냅샷 리플레이, 관심종목, 모의 매수 기록, CSV.
 - 로컬 SQLite 영속화, 브라우저 로컬 저장, 90초 기본 폴링. REST 일부 및 대시보드.
 - 데모는 완전히 합성된 값과 문구(실제 게시물/최신 시세 아님); 별도 모드 및 CSV에 표시.
@@ -30,7 +30,7 @@
 ## 데이터 상업화/기능 한계
 - 거래소 전 시장 실시간/재배포 권한, 비표준 재무·시총·컨센서스·공식 경제/실적/배당 캘린더 공급 계약 필요.
 - IEX 단일 거래소와 SIP는 범위가 다르며 Alpaca 권한/비용 및 재배포 조건을 확인.
-- Bloomberg/뉴스 본문 복제·유료벽 우회·Instagram 전수 검색 없음. 승인된 API 및 피드만 사용. X·Reddit·Meta API의 접근/보관/삭제/재배포 조건에 따라 별도 운영 검토. 뉴스 공급사 권한 없이는 공개 서비스에 게시하지 말 것.
+- Bloomberg/뉴스 본문 복제·유료벽 우회·Instagram 전수 검색 없음. 승인된 API 및 피드만 사용. Bluesky·Mastodon·HN·GDELT·Reddit·Meta API의 접근/보관/삭제/재배포 조건에 따라 별도 운영 검토. 뉴스 공급사 권한 없이는 공개 서비스에 게시하지 말 것.
 - 전체 종목 스캐너, 프리/애프터장 별도 시세, 시가총액 비례 마켓맵, 실시간 WebSocket, 알림, 기관 목표가, AI 브리핑/검증, ETF 구성·배당 및 백테스트, 실적 예상·경제 캘린더, 사용자 인증·결제는 미구현 또는 후속 확장 대상.
 - 서버는 localhost 전용. 공개 배포 전 TLS, 인증/RBAC, 비밀 저장소, 관리자 접근 제어, rate limiting, DB 백업·마이그레이션, 거래일 캘린더, 데이터 품질·정규화·감사 로그, 소스 약관 검증, 재배포 계약, 동시성/부하 테스트 필요.
 - 현재 키 없이 실행한 로컬 기능 테스트만 제공. 실제 API 계정 연동 및 콘텐츠 라이선스 미검증.
@@ -38,7 +38,10 @@
 ## 데이터 API
 - Alpaca snapshots: https://docs.alpaca.markets/us/reference/stocksnapshots-1
 - Alpaca bars: https://docs.alpaca.markets/us/reference/stockbars
-- X: https://docs.x.com/
+- Bluesky: https://docs.bsky.app/docs/api/app-bsky-feed-search-posts
+- Mastodon: https://docs.joinmastodon.org/methods/timelines/
+- Hacker News: https://hn.algolia.com/api
+- GDELT: https://blog.gdeltproject.org/gdelt-doc-2-0-api-debuts/
 - Meta: https://developers.facebook.com/docs/instagram-platform/
 - Reddit: https://www.reddit.com/dev/api/
 - SEC: https://www.sec.gov/edgar/search/
@@ -85,7 +88,7 @@ tests.py             # 기본 오프라인 검증
 
 
 ## v0.4.0 운영형 기능
-- 연결 설정 화면에서 Alpaca (Paper/Live API, 조회 전용), IEX/SIP/delayed SIP, FRED, X, Reddit, Instagram 키 입력/삭제. 자격 증명은 사용자 홈 .hermes/settings.json (HERMES_PRIVATE_DIR로 변경 가능)에 저장되며 프로젝트/Drive 업로드 대상이 아니다. 브라우저에는 키 자체를 반환하지 않는다. 환경변수는 저장값보다 우선하고 legacy config.json은 별도로 관리해야 한다. 외부 공개용 인증 시스템이 아닌 개인 localhost 기능이다.
+- 연결 설정 화면에서 Alpaca (Paper/Live API, 조회 전용), IEX/SIP/delayed SIP, FRED, Reddit, Instagram 키 입력/삭제. 자격 증명은 사용자 홈 .hermes/settings.json (HERMES_PRIVATE_DIR로 변경 가능)에 저장되며 프로젝트/Drive 업로드 대상이 아니다. 브라우저에는 키 자체를 반환하지 않는다. 환경변수는 저장값보다 우선하고 legacy config.json은 별도로 관리해야 한다. 외부 공개용 인증 시스템이 아닌 개인 localhost 기능이다.
 - Alpaca 공식 active US equity assets API에서 미국 상장 증권 목록 검색. 거래소 OTC 제외, ETF·우선주·기타 증권 포함 가능. 활성 상장 상태는 공급자 기준이고 상장폐지 이력 전수 검증이 아님. 선별 핵심 테마 469개 기본, "활성 상장 증권 순환 수집" 모드를 선택하면 매 회 추가 40~1000개씩 순환. 시장 전체를 동일 시각에 관측한 것이 아니며 일봉 이력은 핵심 목록 위주. 많은 종목의 시세/재배포는 별도 권한 및 비용 가능. 시장 순환 수집을 켜기 전 API 한도를 확인해야 함.
 - Alpaca 거래 시간 clock/calendar 조회, 별도 마지막 체결가 및 시각, UTC/NY 실제 거래일에 따른 정규/프리/애프터 구분. 타임존 DB가 없으면 판별 불가이며 Windows에서 필요시 Python tzdata(선택) 설치. 일봉과 체결가는 서로 다른 값, 장외 거래량·전일 종가 기준의 완전한 독립 집계 아님.
 - FRED 공개 CSV 다운로드 방식으로 키 없이 시계열 수집 시도 (API 키를 입력하면 정식 API 사용). 각 지표별 배포/재이용 조건 확인. BLS 공개 iCal의 경제지표 발표 일정 수집 및 원문 시각/시간대 표시. 기업 실적/배당 예상일은 미제공.
@@ -97,3 +100,11 @@ tests.py             # 기본 오프라인 검증
 
 - Windows 시작 시 기본 7310번 포트가 이미 사용 중이면 다음 20개 포트를 검사하고 실제 바인딩된 주소를 자동 실행한다.
 - 기존 데이터는 먼저 복사/백업: python server.py --db "기존 DB 경로" --backup "새 백업 경로.sqlite". 새 경로가 존재하면 덮어쓰지 않는다. 이후 python server.py --db "새 백업 경로.sqlite" --open 으로 새 복사본을 이용한다. SQLite DB는 Google Drive 동기화 중 동시 실행을 피하고 가능하면 로컬 디스크에 둔다.
+
+
+## v0.4.1 — 무료 공개 API로 대체
+- X API 호출, X 설정 키/검색, X 원문 탐색 버튼 제거. 기존 개인 설정은 X 키를 무시하며 새 설정 저장 시 개인 설정의 X 항목도 제거한다. 기존 DB에 X 글이 있더라도 삭제하지 않고 현재 피드·레이더·연구에서 제외한다.
+- Bluesky public AppView 검색, Mastodon.social 공개 해시태그 타임라인, Hacker News Algolia 검색, GDELT DOC 2.0 온라인 뉴스 기사 검색을 연결. 키 없이 읽기 시도. Bluesky API는 공개 검색 인증 정책, Mastodon은 인스턴스 설정, 모두 속도 제한·정책 변경으로 실패할 수 있으며 연결 실패 상태 표시. HN은 기술/스타트업 중심, GDELT는 뉴스 (커뮤니티 아님).
+- 기본 15분 별도 수집 주기 (최소 5분), 설정에서 각각 사용 여부 변경 가능. config.example.json의 public_refresh_seconds, bluesky_queries, mastodon_tags, hackernews_queries, gdelt_queries 편집 가능. 401/403/429 뒤 같은 소스의 추가 쿼리 중단. 기사 제목·원문 링크 및 공개 커뮤니티의 짧은 텍스트를 저장하며 본문 수집/유료벽 우회 없음.
+- GDELT의 seendate는 기사 발견 시각으로 표시하며 발행 시각이 아니므로 뉴스 이후 움직임 연구에서 제외. 동일 URL에 이미 발행시각 기반 뉴스가 있으면 보존.
+- 출처별 접근/보관·삭제·상업적 재배포 및 원저작물 권리 조건 확인 필요. 무료 공개 API 사용 가능성과 상용 재배포 허가는 별개. 공급자 API 실제 연결은 이 실행 환경에서 미검증, 응답 형태 및 수집/저장/검색 경로는 오프라인 테스트를 통과했다.
