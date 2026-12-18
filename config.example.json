@@ -43,5 +43,9 @@
   "history_days": 390,
   "additional_symbols": [],
   "user_agent": "Hermes Research (configure your contact email)",
-  "fred_key": ""
+  "fred_key": "",
+  "scope": "curated",
+  "extra_batch": 240,
+  "alpaca_account": "paper",
+  "fred_public_csv": true
 }
