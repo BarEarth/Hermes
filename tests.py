@@ -1,6 +1,6 @@
 import json, tempfile, unittest
 from pathlib import Path
-import server, intelligence, quant, datetime as dt
+import server, intelligence, quant, operations, datetime as dt
 class TestHermes(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory()
@@ -92,4 +92,44 @@ class TestHermes(unittest.TestCase):
     def test_source_log(self):
         server.status('test','ok','test detail')
         self.assertEqual(server.dashboard()['source_history'][0]['source'],'test')
+    def test_active_assets(self):
+        rows=[{'symbol':'NVDA','name':'NVIDIA','exchange':'NASDAQ','status':'active','class':'us_equity','tradable':True},
+              {'symbol':'BAD','status':'inactive','exchange':'NYSE','class':'us_equity'},
+              {'symbol':'OTC','status':'active','exchange':'OTC','class':'us_equity'}]
+        self.assertEqual([a['symbol'] for a in operations.active_assets(rows)],['NVDA'])
+    def test_rotating(self):
+        a,n=operations.rotating_batch(['A'],['A','B','C','D'],0,2)
+        b,m=operations.rotating_batch(['A'],['A','B','C','D'],n,2)
+        self.assertEqual(set(a+b),{'A','B','C','D'})
+        self.assertEqual(m,1)
+    def test_calendar(self):
+        ics='BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:1\nDTSTART;TZID=America/New_York:20261218T083000\nSUMMARY:Consumer Price Index\nEND:VEVENT\nEND:VCALENDAR'
+        e=operations.parse_ics(ics)[0]
+        self.assertEqual(e['timezone'],'America/New_York')
+        self.assertEqual(e['start'],'2026-12-18T08:30:00')
+    def test_fred_csv(self):
+        text='observation_date,DGS10\n2026-11-01,4.2\n2026-11-02,.\n2026-11-03,4.3\n'
+        self.assertEqual(len(operations.fred_csv(text,'DGS10')),2)
+    def test_rotation(self):
+        b={'A':[{'day':'2026-11-01','close':100},{'day':'2026-11-02','close':110}],
+           'SPY':[{'day':'2026-11-01','close':100},{'day':'2026-11-02','close':102}]}
+        x=operations.rotation({'T':'A B'},b,1)[0]
+        self.assertEqual(x['coverage'],1);self.assertAlmostEqual(x['relative'],8)
+    def test_impact(self):
+        b={'A':[{'day':'2026-11-02','open':100,'close':102}]}
+        n={'ts':'2026-11-01T12:00:00Z','symbols':['A'],'title':'Headline'}
+        x=operations.headline_study([n,n],b)
+        self.assertEqual(x['count'],1);self.assertAlmostEqual(x['mean'],2)
+    def test_settings_security(self):
+        orig=server.PRIVATE,server.PRIVATE_FILE,dict(server.CONFIG)
+        try:
+            server.PRIVATE=Path(self.tmp.name)/'private';server.PRIVATE_FILE=server.PRIVATE/'settings.json'
+            with self.assertRaises(PermissionError):server.save_settings({'token':'incorrect'})
+            v=server.save_settings({'token':server.SETTINGS_TOKEN,'alpaca_key':'dummy-local-test','extra_batch':240})
+            self.assertTrue(v['credentials']['alpaca_key'])
+            self.assertNotIn('dummy-local-test',json.dumps(v))
+            self.assertTrue(server.PRIVATE_FILE.exists())
+        finally:
+            server.PRIVATE,server.PRIVATE_FILE=orig[:2]
+            server.CONFIG.clear();server.CONFIG.update(orig[2])
 if __name__=='__main__':unittest.main()
