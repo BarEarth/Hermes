@@ -1,5 +1,5 @@
 """Hermes local research terminal. Python 3.10+, stdlib only."""
-import intelligence, quant, operations
+import intelligence, quant, operations, publicfeeds
 import secrets, tempfile
 import urllib.error, random, gzip
 import csv, datetime as dt, hashlib, json, os, re, sqlite3, threading, time, urllib.request, urllib.parse, xml.etree.ElementTree as ET
@@ -13,8 +13,9 @@ if (ROOT/'config.json').exists(): CONFIG.update(json.loads((ROOT/'config.json').
 PRIVATE=Path(os.getenv('HERMES_PRIVATE_DIR',str(Path.home()/'.hermes')))
 PRIVATE_FILE=PRIVATE/'settings.json'
 if PRIVATE_FILE.exists(): CONFIG.update(json.loads(PRIVATE_FILE.read_text(encoding='utf-8')))
+CONFIG.pop('x_bearer',None);CONFIG.pop('x_query',None)
 SETTINGS_TOKEN=secrets.token_urlsafe(32)
-for k in ('alpaca_key','alpaca_secret','x_bearer','reddit_token','instagram_token'):
+for k in ('alpaca_key','alpaca_secret','reddit_token','instagram_token'):
     CONFIG[k]=os.getenv('HERMES_'+k.upper(),CONFIG[k])
 THEMES=json.loads((ROOT/'universe.json').read_text(encoding='utf-8'))
 ETF='SPY QQQ DIA IWM VTI XLK XLF XLE XLU XLI XLY XLP XLV XLB XLC XLRE SMH SOXX XBI ARKK TLT GLD SLV USO HYG'.split()
@@ -29,6 +30,7 @@ def init():
         c.executescript("""CREATE TABLE IF NOT EXISTS quotes(symbol TEXT PRIMARY KEY, price REAL, prev REAL, open REAL, high REAL, low REAL, volume REAL, ts TEXT, source TEXT);
         CREATE TABLE IF NOT EXISTS bars(symbol TEXT, day TEXT, open REAL, high REAL, low REAL, close REAL, volume REAL, PRIMARY KEY(symbol,day));
         CREATE TABLE IF NOT EXISTS news(id TEXT PRIMARY KEY, source TEXT, category TEXT, title TEXT, url TEXT, ts TEXT, symbols TEXT);
+        CREATE TABLE IF NOT EXISTS news_meta(id TEXT PRIMARY KEY,time_type TEXT,observed_at TEXT);
         CREATE TABLE IF NOT EXISTS events(id TEXT PRIMARY KEY, symbol TEXT, ts TEXT, kind TEXT, change REAL, price REAL);
         CREATE TABLE IF NOT EXISTS snapshots(ts TEXT PRIMARY KEY, payload TEXT);
         CREATE TABLE IF NOT EXISTS directory(symbol TEXT PRIMARY KEY,cik TEXT,name TEXT,exchange TEXT);
@@ -67,7 +69,7 @@ def status(name,state,detail=''):
         with connect() as c:c.execute('INSERT INTO source_history(source,state,detail,checked) VALUES(?,?,?,?)',(name,state,detail,stamp))
     except sqlite3.Error:pass
 def safe_url(u): return u if urllib.parse.urlparse(u).scheme in ('http','https') else ''
-def insert_news(source,category,title,url,ts,symbols=None):
+def insert_news(source,category,title,url,ts,symbols=None,time_type='publication'):
     url=safe_url(url or ''); title=' '.join((title or '').split())[:500]
     if not url or not title: return
     if not symbols:
@@ -75,7 +77,11 @@ def insert_news(source,category,title,url,ts,symbols=None):
         symbols=intelligence.infer_symbols(title,SYMBOLS,{r['symbol']:r['name'] for r in dirs})
     stamp=intelligence.parse_time(ts); ts=stamp.isoformat() if stamp else None
     nid=hashlib.sha256(url.encode()).hexdigest()[:24]
-    with connect() as c: c.execute('INSERT OR REPLACE INTO news VALUES(?,?,?,?,?,?,?)',(nid,source,category,title,url,ts,json.dumps(symbols)))
+    with connect() as c:
+        existing=c.execute('SELECT n.id,m.time_type FROM news n LEFT JOIN news_meta m ON n.id=m.id WHERE n.id=?',(nid,)).fetchone()
+        if time_type=='detected' and existing and existing['time_type']!='detected':return
+        c.execute('INSERT OR REPLACE INTO news VALUES(?,?,?,?,?,?,?)',(nid,source,category,title,url,ts,json.dumps(symbols)))
+        c.execute('INSERT OR REPLACE INTO news_meta VALUES(?,?,?)',(nid,time_type,now()))
 def feed(item):
     name=item['name']
     try:
@@ -95,9 +101,9 @@ def feed(item):
             insert_news(name,item.get('category','뉴스'),t,link,stamp)
         status(name,'ok')
     except Exception as e: status(name,'error',type(e).__name__)
-SECRET_KEYS=('alpaca_key','alpaca_secret','x_bearer','reddit_token','instagram_token','fred_key')
+SECRET_KEYS=('alpaca_key','alpaca_secret','reddit_token','instagram_token','fred_key')
 def settings_view():
-    return {'credentials':{k:bool(CONFIG.get(k) or os.getenv('HERMES_'+k.upper())) for k in SECRET_KEYS},'scope':CONFIG.get('scope','curated'),'extra_batch':CONFIG.get('extra_batch',240),'alpaca_feed':CONFIG.get('alpaca_feed','iex'),'alpaca_account':CONFIG.get('alpaca_account','paper'),'fred_public_csv':CONFIG.get('fred_public_csv',True),'session_token':SETTINGS_TOKEN,'note':'Secrets saved outside project folder; restart not required'}
+    return {'credentials':{k:bool(CONFIG.get(k) or os.getenv('HERMES_'+k.upper())) for k in SECRET_KEYS},'scope':CONFIG.get('scope','curated'),'extra_batch':CONFIG.get('extra_batch',240),'alpaca_feed':CONFIG.get('alpaca_feed','iex'),'alpaca_account':CONFIG.get('alpaca_account','paper'),'fred_public_csv':CONFIG.get('fred_public_csv',True),'public_sources':CONFIG.get('public_sources',{}),'session_token':SETTINGS_TOKEN,'note':'Secrets saved outside project folder; restart not required'}
 def save_settings(payload):
     if not secrets.compare_digest(str(payload.get('token','')),SETTINGS_TOKEN):raise PermissionError()
     scope=payload.get('scope','curated');feed=payload.get('alpaca_feed','iex');account=payload.get('alpaca_account','paper')
@@ -108,7 +114,10 @@ def save_settings(payload):
     with LOCK:
         if STATE['running']:raise RuntimeError('collection in progress')
         prev=json.loads(PRIVATE_FILE.read_text(encoding='utf-8')) if PRIVATE_FILE.exists() else {}
+        prev.pop('x_bearer',None);prev.pop('x_query',None)
         new={**prev,'scope':scope,'extra_batch':batch,'alpaca_feed':feed,'alpaca_account':account,'fred_public_csv':bool(payload.get('fred_public_csv',True))}
+        if isinstance(payload.get('public_sources'),dict):
+            new['public_sources']={k:bool(payload['public_sources'].get(k,True)) for k in ('bluesky','mastodon','hackernews','gdelt')}
         for k in SECRET_KEYS:
             v=payload.get(k)
             if isinstance(v,str) and v.strip() and len(v)<4000:new[k]=v.strip()
@@ -123,7 +132,7 @@ def save_settings(payload):
         CONFIG.update(new)
         for k in SECRET_KEYS:
             if 'HERMES_'+k.upper() in os.environ:CONFIG[k]=os.environ['HERMES_'+k.upper()]
-        for k in ('history_day','history_attempt','assets_day','macro_day'):STATE.pop(k,None)
+        for k in ('history_day','history_attempt','assets_day','macro_day','public_attempt'):STATE.pop(k,None)
     return settings_view()
 def assets_refresh(headers):
     if not all(headers.values()):status('Alpaca 전체 종목 목록','key_required');return
@@ -226,15 +235,31 @@ def alpaca(hist=False):
         for n in r.get('news',[]): insert_news(n.get('source','Alpaca'),'뉴스',n.get('headline'),n.get('url'),n.get('created_at'),n.get('symbols'))
         status('Alpaca News','ok')
     except Exception as e: status('Alpaca News','error',type(e).__name__)
+def public_collect():
+    # Slow cadence independent of stock quote polling. Each provider can fail independently.
+    if time.monotonic()-STATE.get('public_attempt',-4000)<max(300,int(CONFIG.get('public_refresh_seconds',900))):return
+    STATE['public_attempt']=time.monotonic()
+    def provider(name,parser,queries):
+        ok=0;failed=0;count=0;err=''
+        for url,params in queries:
+            try:
+                data=request(url,params)
+                for record in parser(data):
+                    insert_news(**record);count+=1
+                ok+=1
+            except Exception as e:
+                failed+=1;err=type(e).__name__
+                # Permission denied / throttling: do not spam alternate queries.
+                if isinstance(e,urllib.error.HTTPError) and e.code in (401,403,429):break
+            if name=='GDELT':time.sleep(6)
+        state='ok' if ok and not failed else ('partial' if ok else ('error' if failed else 'waiting'))
+        status(name,state,f'{ok}/{len(queries)} queries · {count} records · {err}')
+    enabled=CONFIG.get('public_sources',{})
+    for k,n in (('bluesky','Bluesky'),('mastodon','Mastodon'),('hackernews','Hacker News'),('gdelt','GDELT')):
+        if not enabled.get(k,True):status(n,'disabled','user setting')
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        list(ex.map(lambda item:provider(*item),publicfeeds.tasks(CONFIG)))
 def social():
-    k=CONFIG['x_bearer']
-    if k:
-        try:
-            r=request('https://api.x.com/2/tweets/search/recent',{'query':CONFIG['x_query'],'max_results':50,'tweet.fields':'created_at'}, {'Authorization':'Bearer '+k})
-            for p in r.get('data',[]): insert_news('X','커뮤니티',p['text'],'https://x.com/i/web/status/'+p['id'],p.get('created_at'))
-            status('X','ok')
-        except Exception as e: status('X','error',type(e).__name__)
-    else: status('X','key_required')
     k=CONFIG['reddit_token']
     if k:
         try:
@@ -336,7 +361,7 @@ def refresh():
         hist=(not count or STATE.get('history_day')!=dt.date.today().isoformat()) and (time.monotonic()-STATE.get('history_attempt',-3000)>=1800)
         if hist:STATE['history_attempt']=time.monotonic()
         with ThreadPoolExecutor(max_workers=6) as ex:
-            jobs=[ex.submit(alpaca,hist),ex.submit(social),ex.submit(refresh_directory),ex.submit(macro_refresh),ex.submit(calendar_refresh)]+[ex.submit(feed,f) for f in CONFIG['feeds']]
+            jobs=[ex.submit(alpaca,hist),ex.submit(social),ex.submit(public_collect),ex.submit(refresh_directory),ex.submit(macro_refresh),ex.submit(calendar_refresh)]+[ex.submit(feed,f) for f in CONFIG['feeds']]
             for j in jobs:
                 try:j.result()
                 except Exception:pass
@@ -349,13 +374,15 @@ def dashboard():
     with connect() as c:
         q=[dict(r) for r in c.execute('SELECT q.*,o.collected,o.trade_ts FROM quotes q LEFT JOIN observations o ON q.symbol=o.symbol WHERE q.price>0 AND q.prev>0')]
         last_trades={r['symbol']:dict(r) for r in c.execute('SELECT * FROM last_trades')}
-        source_history=[dict(r) for r in c.execute('SELECT source,state,detail,checked FROM source_history ORDER BY id DESC LIMIT 200')]
+        source_history=[dict(r) for r in c.execute("SELECT source,state,detail,checked FROM source_history WHERE source!='X' ORDER BY id DESC LIMIT 200")]
         provenance={}
         for r in c.execute('SELECT symbol,source,COUNT(*) AS n FROM bar_sources GROUP BY symbol,source'):
             provenance.setdefault(r['symbol'],{})[r['source']]=r['n']
         bars={}
         for r in c.execute('SELECT * FROM bars ORDER BY day'):bars.setdefault(r['symbol'],[]).append(dict(r))
-        news=[dict(r) for r in c.execute('SELECT * FROM news ORDER BY ts DESC LIMIT 600')]; radar_news=[dict(r) for r in c.execute('SELECT * FROM news WHERE ts>=? ORDER BY ts DESC',((dt.datetime.now(UTC)-dt.timedelta(days=8)).isoformat(),))]
+        news_sql="SELECT n.*,COALESCE(m.time_type,'publication') AS time_type,m.observed_at FROM news n LEFT JOIN news_meta m ON n.id=m.id WHERE n.source!='X' AND n.source NOT LIKE 'X / %'"
+        news=[dict(r) for r in c.execute(news_sql+' ORDER BY n.ts DESC LIMIT 600')]
+        radar_news=[dict(r) for r in c.execute(news_sql+' AND n.ts>=? ORDER BY n.ts DESC',((dt.datetime.now(UTC)-dt.timedelta(days=8)).isoformat(),))]
         macro=[json.loads(r[0]) for r in c.execute('SELECT payload FROM macro')]
         directory_count=c.execute('SELECT COUNT(*) FROM directory').fetchone()[0]
         asset_count=c.execute('SELECT COUNT(*) FROM assets').fetchone()[0]
@@ -386,8 +413,8 @@ def dashboard():
     # Mixed or unknown source histories are excluded from additional comparative research.
     research_bars={s:b for s,b in bars.items() if len(provenance.get(s,{}))==1 and sum(provenance[s].values())==len(b)}
     rotation={str(n):operations.rotation(THEMES,research_bars,n) for n in (5,20,60,120,252)}
-    impact=operations.headline_study(news,research_bars)
-    return {'version':'0.4.0','mode':'live','quotes':q,'themes':THEMES,'etfs':ETF,'news':news,'events':events,'bars':bars,'replay':replay,'state':STATE,'coverage':len(SYMBOLS),'quality':quality,'asset_count':asset_count,'scope':CONFIG.get('scope','curated'),'rotation':rotation,'impact':impact,'economic_events':econ,'source_history':source_history,'directory_count':directory_count,'macro':macro,'radar':radar,'generated':now()}
+    impact=operations.headline_study([n for n in news if n.get('time_type')=='publication'],research_bars)
+    return {'version':'0.4.1','mode':'live','quotes':q,'themes':THEMES,'etfs':ETF,'news':news,'events':events,'bars':bars,'replay':replay,'state':STATE,'coverage':len(SYMBOLS),'quality':quality,'asset_count':asset_count,'scope':CONFIG.get('scope','curated'),'rotation':rotation,'impact':impact,'economic_events':econ,'source_history':source_history,'directory_count':directory_count,'macro':macro,'radar':radar,'generated':now()}
 class Handler(BaseHTTPRequestHandler):
     def send(self,obj,status=200):
         b=json.dumps(obj,ensure_ascii=False).encode()
