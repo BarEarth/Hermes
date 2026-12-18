@@ -1,5 +1,6 @@
 """Hermes local research terminal. Python 3.10+, stdlib only."""
-import intelligence
+import intelligence, quant
+import urllib.error, random, gzip
 import csv, datetime as dt, hashlib, json, os, re, sqlite3, threading, time, urllib.request, urllib.parse, xml.etree.ElementTree as ET
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -17,7 +18,7 @@ DB=DATA/'hermes.sqlite'; SEC_LOCK=threading.Lock(); LOCK=threading.Lock(); STATE
 UTC=dt.timezone.utc
 def now(): return dt.datetime.now(UTC).isoformat()
 def connect():
-    c=sqlite3.connect(DB,timeout=20);c.row_factory=sqlite3.Row;return c
+    c=sqlite3.connect(DB,timeout=20);c.row_factory=sqlite3.Row;c.execute('PRAGMA busy_timeout=20000');return c
 def init():
     with connect() as c:
         c.executescript("""CREATE TABLE IF NOT EXISTS quotes(symbol TEXT PRIMARY KEY, price REAL, prev REAL, open REAL, high REAL, low REAL, volume REAL, ts TEXT, source TEXT);
@@ -27,15 +28,36 @@ def init():
         CREATE TABLE IF NOT EXISTS snapshots(ts TEXT PRIMARY KEY, payload TEXT);
         CREATE TABLE IF NOT EXISTS directory(symbol TEXT PRIMARY KEY,cik TEXT,name TEXT,exchange TEXT);
         CREATE TABLE IF NOT EXISTS company_cache(symbol TEXT PRIMARY KEY,ts TEXT,payload TEXT);
-        CREATE TABLE IF NOT EXISTS macro(id TEXT PRIMARY KEY,ts TEXT,payload TEXT);""")
+        CREATE TABLE IF NOT EXISTS macro(id TEXT PRIMARY KEY,ts TEXT,payload TEXT);
+        CREATE TABLE IF NOT EXISTS observations(symbol TEXT PRIMARY KEY, collected TEXT, trade_ts TEXT, source TEXT);
+        CREATE TABLE IF NOT EXISTS bar_sources(symbol TEXT,day TEXT,source TEXT,PRIMARY KEY(symbol,day));
+        CREATE TABLE IF NOT EXISTS source_history(id INTEGER PRIMARY KEY, source TEXT, state TEXT, detail TEXT, checked TEXT);
+        CREATE INDEX IF NOT EXISTS news_ts_idx ON news(ts);
+        CREATE INDEX IF NOT EXISTS bars_day_idx ON bars(day);
+        CREATE INDEX IF NOT EXISTS source_history_checked_idx ON source_history(checked);""")
 def request(url,params=None,headers=None,raw=False):
     if params: url+=('?' if '?' in url else '&')+urllib.parse.urlencode(params)
     req=urllib.request.Request(url,headers={'User-Agent':CONFIG['user_agent'],**(headers or {})})
-    with urllib.request.urlopen(req,timeout=12) as r:
-        b=r.read(15_000_000)
-    return b if raw else json.loads(b)
+    for i in range(3):
+        try:
+            with urllib.request.urlopen(req,timeout=12) as r:
+                b=r.read(15_000_001)
+            if len(b)>15_000_000:raise ValueError('response exceeds safety bound')
+            return b if raw else json.loads(b)
+        except urllib.error.HTTPError as e:
+            if e.code not in {429,500,502,503,504} or i==2:raise
+            retry=e.headers.get('Retry-After','')
+            wait=min(30,int(retry)) if retry.isdigit() else (2**i+random.random())
+            time.sleep(wait)
+        except (urllib.error.URLError,TimeoutError):
+            if i==2:raise
+            time.sleep(2**i+random.random())
 def status(name,state,detail=''):
-    with LOCK: STATE['sources'][name]={'state':state,'detail':detail,'checked':now()}
+    stamp=now()
+    with LOCK: STATE['sources'][name]={'state':state,'detail':detail,'checked':stamp}
+    try:
+        with connect() as c:c.execute('INSERT INTO source_history(source,state,detail,checked) VALUES(?,?,?,?)',(name,state,detail,stamp))
+    except sqlite3.Error:pass
 def safe_url(u): return u if urllib.parse.urlparse(u).scheme in ('http','https') else ''
 def insert_news(source,category,title,url,ts,symbols=None):
     url=safe_url(url or ''); title=' '.join((title or '').split())[:500]
@@ -70,37 +92,50 @@ def alpaca(hist=False):
     if not all(h.values()):
         status('Alpaca 시세','key_required','config.json 또는 환경변수 설정');status('Alpaca News','key_required');return
     feedname=CONFIG['alpaca_feed']
-    try:
-        total=0
-        for offset in range(0,len(SYMBOLS),100):
-            syms=SYMBOLS[offset:offset+100]
+    total=0;failed=0;hist_fail=0;history_rows=0
+    src='Alpaca '+feedname
+    for offset in range(0,len(SYMBOLS),80):
+        syms=SYMBOLS[offset:offset+80]
+        try:
             result=request('https://data.alpaca.markets/v2/stocks/snapshots',{'symbols':','.join(syms),'feed':feedname},h)
             with connect() as c:
-                for s,v in result.items():
+                for symbol,v in result.items():
                     day=v.get('dailyBar') or {};prev=v.get('prevDailyBar') or {};trade=v.get('latestTrade') or {}
                     price=day.get('c');pc=prev.get('c');stamp=day.get('t')
-                    if not price or not pc or not stamp: continue
-                    c.execute('INSERT OR REPLACE INTO quotes VALUES(?,?,?,?,?,?,?,?,?)',(s,price,pc,day.get('o'),day.get('h'),day.get('l'),day.get('v'),stamp,'Alpaca '+feedname))
+                    if not price or not pc or not stamp or price<=0 or pc<=0:continue
+                    old=c.execute('SELECT ts FROM quotes WHERE symbol=?',(symbol,)).fetchone()
+                    if old and old['ts'][:10]>stamp[:10]:continue
+                    c.execute('INSERT OR REPLACE INTO quotes VALUES(?,?,?,?,?,?,?,?,?)',(symbol,price,pc,day.get('o'),day.get('h'),day.get('l'),day.get('v'),stamp,src))
+                    c.execute('INSERT OR REPLACE INTO observations VALUES(?,?,?,?)',(symbol,now(),trade.get('t'),src))
                     ch=(price/pc-1)*100
-                    if ch>=10 or ch<=-10:
+                    if abs(ch)>=10:
                         kind='급등 10%+' if ch>=10 else '급락 -10%'
-                        eid=stamp[:10]+s+kind
-                        c.execute('INSERT OR IGNORE INTO events VALUES(?,?,?,?,?,?)',(eid,s,now(),kind,ch,price))
+                        c.execute('INSERT OR IGNORE INTO events VALUES(?,?,?,?,?,?)',(stamp[:10]+symbol+kind,symbol,now(),kind,ch,price))
                     total+=1
-            if hist:
-                p={'symbols':','.join(syms),'timeframe':'1Day','start':(dt.date.today()-dt.timedelta(days=CONFIG['history_days'])).isoformat(),'feed':feedname,'limit':10000,'adjustment':'split'}
+        except Exception:failed+=1
+        if hist:
+            try:
+                params={'symbols':','.join(syms),'timeframe':'1Day','start':(dt.date.today()-dt.timedelta(days=CONFIG['history_days'])).isoformat(),'feed':feedname,'limit':10000,'adjustment':'split'}
                 for _ in range(20):
-                    r=request('https://data.alpaca.markets/v2/stocks/bars',p,h)
+                    r=request('https://data.alpaca.markets/v2/stocks/bars',params,h)
                     with connect() as c:
-                        for s,rows in r.get('bars',{}).items():
-                            c.executemany('INSERT OR REPLACE INTO bars VALUES(?,?,?,?,?,?,?)',[(s,b['t'][:10],b['o'],b['h'],b['l'],b['c'],b['v']) for b in rows])
-                    if not r.get('next_page_token'): break
-                    p['page_token']=r['next_page_token']
-        status('Alpaca 시세','ok',f'{total}/{len(SYMBOLS)} · {feedname}')
+                        for symbol,rows in r.get('bars',{}).items():
+                            vals=[(symbol,b['t'][:10],b['o'],b['h'],b['l'],b['c'],b['v']) for b in rows]
+                            c.executemany('INSERT OR REPLACE INTO bars VALUES(?,?,?,?,?,?,?)',vals)
+                            c.executemany('INSERT OR REPLACE INTO bar_sources VALUES(?,?,?)',[(x[0],x[1],src) for x in vals])
+                            history_rows+=len(vals)
+                    if not r.get('next_page_token'):break
+                    params['page_token']=r['next_page_token']
+                else:hist_fail+=1
+            except Exception:hist_fail+=1
+    status('Alpaca 시세','ok' if total==len(SYMBOLS) and not failed else ('partial' if total else 'error'),f'{total}/{len(SYMBOLS)} · {feedname} · 실패 배치 {failed}')
+    if hist:
+        if not hist_fail and history_rows:STATE['history_day']=dt.date.today().isoformat()
+        status('Alpaca 일봉','ok' if not hist_fail and history_rows else ('partial' if history_rows else 'error'),f'{history_rows} rows · 실패 배치 {hist_fail}')
+    if total:
         with connect() as c:
             rows=[dict(r) for r in c.execute('SELECT * FROM quotes')]
             c.execute('INSERT OR REPLACE INTO snapshots VALUES(?,?)',(now(),json.dumps(rows)))
-    except Exception as e: status('Alpaca 시세','error',type(e).__name__)
     try:
         r=request('https://data.alpaca.markets/v1beta1/news',{'limit':50,'sort':'desc'},h)
         for n in r.get('news',[]): insert_news(n.get('source','Alpaca'),'뉴스',n.get('headline'),n.get('url'),n.get('created_at'),n.get('symbols'))
@@ -190,6 +225,7 @@ def import_bars(filename):
     rows=intelligence.parse_csv(Path(filename).read_text(encoding='utf-8-sig'))
     with connect() as c:
         c.executemany('INSERT OR REPLACE INTO bars VALUES(?,?,?,?,?,?,?)',rows)
+        c.executemany('INSERT OR REPLACE INTO bar_sources VALUES(?,?,?)',[(r[0],r[1],'CSV import') for r in rows])
         for symbol in sorted(set(r[0] for r in rows)):
             b=c.execute('SELECT * FROM bars WHERE symbol=? ORDER BY day DESC LIMIT 2',(symbol,)).fetchall()
             if len(b)<2:continue
@@ -197,6 +233,7 @@ def import_bars(filename):
             existing=c.execute('SELECT ts FROM quotes WHERE symbol=?',(symbol,)).fetchone()
             if existing and existing['ts'][:10]>a['day']:continue
             c.execute('INSERT OR REPLACE INTO quotes VALUES(?,?,?,?,?,?,?,?,?)',(symbol,a['close'],p['close'],a['open'],a['high'],a['low'],a['volume'],a['day'],'CSV import (EOD, date only)'))
+            c.execute('INSERT OR REPLACE INTO observations VALUES(?,?,?,?)',(symbol,now(),None,'CSV import'))
     return len(rows)
 def refresh():
     with LOCK:
@@ -204,20 +241,25 @@ def refresh():
         STATE['running']=True
     try:
         with connect() as c: count=c.execute('SELECT COUNT(*) FROM bars').fetchone()[0]
-        hist=not count or not STATE.get('history_day') or STATE['history_day']!=dt.date.today().isoformat()
+        hist=(not count or STATE.get('history_day')!=dt.date.today().isoformat()) and (time.monotonic()-STATE.get('history_attempt',-3000)>=1800)
+        if hist:STATE['history_attempt']=time.monotonic()
         with ThreadPoolExecutor(max_workers=6) as ex:
             jobs=[ex.submit(alpaca,hist),ex.submit(social),ex.submit(refresh_directory),ex.submit(macro_refresh)]+[ex.submit(feed,f) for f in CONFIG['feeds']]
             for j in jobs:
                 try:j.result()
                 except Exception:pass
-        STATE['history_day']=dt.date.today().isoformat()
         with connect() as c:
             c.execute('DELETE FROM snapshots WHERE ts < ?',((dt.datetime.now(UTC)-dt.timedelta(days=30)).isoformat(),))
+            c.execute('DELETE FROM source_history WHERE checked < ?',((dt.datetime.now(UTC)-dt.timedelta(days=30)).isoformat(),))
     finally:
         with LOCK: STATE.update(running=False,checked=now())
 def dashboard():
     with connect() as c:
-        q=[dict(r) for r in c.execute('SELECT * FROM quotes')]
+        q=[dict(r) for r in c.execute('SELECT q.*,o.collected,o.trade_ts FROM quotes q LEFT JOIN observations o ON q.symbol=o.symbol WHERE q.price>0 AND q.prev>0')]
+        source_history=[dict(r) for r in c.execute('SELECT source,state,detail,checked FROM source_history ORDER BY id DESC LIMIT 200')]
+        provenance={}
+        for r in c.execute('SELECT symbol,source,COUNT(*) AS n FROM bar_sources GROUP BY symbol,source'):
+            provenance.setdefault(r['symbol'],{})[r['source']]=r['n']
         bars={}
         for r in c.execute('SELECT * FROM bars ORDER BY day'):bars.setdefault(r['symbol'],[]).append(dict(r))
         news=[dict(r) for r in c.execute('SELECT * FROM news ORDER BY ts DESC LIMIT 600')]; radar_news=[dict(r) for r in c.execute('SELECT * FROM news WHERE ts>=? ORDER BY ts DESC',((dt.datetime.now(UTC)-dt.timedelta(days=8)).isoformat(),))]
@@ -233,15 +275,46 @@ def dashboard():
         row['rvol']=(row['volume']/ (sum(vols)/len(vols))) if vols and row['volume'] else None
         row['breakout']=len(prior)>=20 and row['price']>max(v['high'] for v in prior[-20:])
         row['history']=b[-45:]
+        row['technical']=quant.series_metrics(b)
+        row['bar_sources']=provenance.get(row['symbol'],{})
     for n in news+radar_news:n['symbols']=json.loads(n['symbols']);n['topics']=intelligence.classify(n['title'])
     radar=intelligence.news_radar(radar_news)
-    return {'version':'0.2.0','mode':'live','quotes':q,'themes':THEMES,'etfs':ETF,'news':news,'events':events,'bars':bars,'replay':replay,'state':STATE,'coverage':len(SYMBOLS),'directory_count':directory_count,'macro':macro,'radar':radar,'generated':now()}
+    quality=quant.session_quality(q,len(SYMBOLS))
+    return {'version':'0.3.0','mode':'live','quotes':q,'themes':THEMES,'etfs':ETF,'news':news,'events':events,'bars':bars,'replay':replay,'state':STATE,'coverage':len(SYMBOLS),'quality':quality,'source_history':source_history,'directory_count':directory_count,'macro':macro,'radar':radar,'generated':now()}
 class Handler(BaseHTTPRequestHandler):
     def send(self,obj,status=200):
-        b=json.dumps(obj,ensure_ascii=False).encode();self.send_response(status);self.send_header('Content-Type','application/json; charset=utf-8');self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write(b)
+        b=json.dumps(obj,ensure_ascii=False).encode()
+        compressed=len(b)>100_000 and 'gzip' in self.headers.get('Accept-Encoding','')
+        if compressed:b=gzip.compress(b,compresslevel=3)
+        self.send_response(status);self.send_header('Content-Type','application/json; charset=utf-8');self.send_header('Cache-Control','no-store')
+        if compressed:self.send_header('Content-Encoding','gzip');self.send_header('Vary','Accept-Encoding')
+        self.send_header('Content-Length',str(len(b)));self.end_headers();self.wfile.write(b)
     def do_GET(self):
         p=urllib.parse.urlparse(self.path)
         if p.path=='/api/dashboard':return self.send(dashboard())
+        if p.path=='/api/backtest':
+            try:
+                params=urllib.parse.parse_qs(p.query)
+                lookback=int(params.get('lookback',['20'])[0]);hold=int(params.get('hold',['5'])[0]);fee=float(params.get('fee',['10'])[0])
+                start=params.get('start',[None])[0];end=params.get('end',[None])[0]
+                for v in (start,end):
+                    if v:dt.date.fromisoformat(v)
+                scope=params.get('symbol',[''])[0].upper()
+                with connect() as c:
+                    rows=c.execute('SELECT b.*,s.source AS bar_source FROM bars b LEFT JOIN bar_sources s ON b.symbol=s.symbol AND b.day=s.day ORDER BY b.symbol,b.day')
+                    data={};mixed=0;unknown=0;provenance={}
+                    for r in rows:
+                        if r['symbol'] in ETF or (scope and r['symbol']!=scope):continue
+                        if (r['bar_source'] or '').startswith('Alpaca') and r['day']>=dt.datetime.now(UTC).date().isoformat():continue
+                        data.setdefault(r['symbol'],[]).append(dict(r));provenance.setdefault(r['symbol'],set()).add(r['bar_source'])
+                    for symbol in list(data):
+                        if len(provenance[symbol])>1:mixed+=1;del data[symbol]
+                        elif None in provenance[symbol]:unknown+=1;del data[symbol]
+                result=quant.donchian(data,lookback,hold,fee,start,end)
+                result.update({'symbols':len(data),'excluded_mixed':mixed,'excluded_unknown':unknown,'returned_trades':min(2000,result['count'])})
+                result['trades']=result['trades'][-2000:]
+                return self.send(result)
+            except (ValueError,TypeError,OverflowError):return self.send({'error':'invalid test parameters'},400)
         if p.path=='/api/company':
             sym=urllib.parse.parse_qs(p.query).get('symbol',[''])[0].upper()
             return self.send(company_lookup(sym))
@@ -261,6 +334,24 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(200);self.send_header('Content-Type',{'html':'text/html; charset=utf-8','js':'text/javascript; charset=utf-8','css':'text/css; charset=utf-8'}[fn.split('.')[-1]]);self.end_headers();self.wfile.write(b);return
         self.send({'error':'not found'},404)
     def do_POST(self):
+        origin=self.headers.get('Origin')
+        if origin:
+            try:
+                u=urllib.parse.urlparse(origin)
+                if u.scheme!='http' or u.hostname not in ('127.0.0.1','localhost') or u.port!=self.server.server_port:
+                    return self.send({'error':'cross-origin denied'},403)
+            except ValueError:return self.send({'error':'bad origin'},403)
+        if self.path=='/api/import':
+            try:
+                size=int(self.headers.get('Content-Length','0'))
+                if not 0<size<=10_000_000:return self.send({'error':'CSV size limit 10 MB'},413)
+                content=self.rfile.read(size).decode('utf-8-sig')
+                import tempfile
+                with tempfile.TemporaryDirectory() as tmp:
+                    file=Path(tmp)/'import.csv';file.write_text(content,encoding='utf-8')
+                    n=import_bars(file)
+                return self.send({'rows':n})
+            except (ValueError,UnicodeError):return self.send({'error':'invalid CSV data; check headers and OHLCV'},400)
         if self.path=='/api/refresh':
             threading.Thread(target=refresh,daemon=True).start();return self.send({'accepted':True},202)
         self.send({'error':'not found'},404)
@@ -270,7 +361,10 @@ def run():
     if a.import_csv:
         print('Imported',import_bars(a.import_csv),'rows');return
     def worker():
-        while True:refresh();time.sleep(max(60,CONFIG['refresh_seconds']))
+        while True:
+            try:refresh()
+            except Exception as e:print('Refresh failed:',type(e).__name__,flush=True)
+            time.sleep(max(60,CONFIG['refresh_seconds']))
     if not a.no_fetch:threading.Thread(target=worker,daemon=True).start()
     httpd=ThreadingHTTPServer(('127.0.0.1',a.port),Handler)
     print(f'Hermes: http://127.0.0.1:{a.port}',flush=True)
