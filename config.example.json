@@ -40,7 +40,7 @@
     }
   ],
   "refresh_seconds": 90,
-  "history_days": 45,
+  "history_days": 390,
   "additional_symbols": [],
   "user_agent": "Hermes Research (configure your contact email)",
   "fred_key": ""
