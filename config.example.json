@@ -5,17 +5,43 @@
   "x_bearer": "",
   "x_query": "(stocks OR earnings OR semiconductor OR Nasdaq) lang:en -is:retweet",
   "reddit_token": "",
-  "reddit_subreddits": ["stocks", "investing", "wallstreetbets", "StockMarket", "SecurityAnalysis", "options", "ValueInvesting"],
+  "reddit_subreddits": [
+    "stocks",
+    "investing",
+    "wallstreetbets",
+    "StockMarket",
+    "SecurityAnalysis",
+    "options",
+    "ValueInvesting"
+  ],
   "instagram_token": "",
   "instagram_user_id": "",
   "instagram_hashtag_ids": [],
   "feeds": [
-    {"name":"Federal Reserve","url":"https://www.federalreserve.gov/feeds/press_all.xml","category":"공식"},
-    {"name":"SEC Press","url":"https://www.sec.gov/news/pressreleases.rss","category":"공식"},
-    {"name":"SEC Litigation","url":"https://www.sec.gov/enforcement-litigation/litigation-releases/rss","category":"공시"}
+    {
+      "name": "Federal Reserve",
+      "url": "https://www.federalreserve.gov/feeds/press_all.xml",
+      "category": "공식"
+    },
+    {
+      "name": "SEC Press",
+      "url": "https://www.sec.gov/news/pressreleases.rss",
+      "category": "공식"
+    },
+    {
+      "name": "SEC Litigation",
+      "url": "https://www.sec.gov/enforcement-litigation/litigation-releases/rss",
+      "category": "공시"
+    },
+    {
+      "name": "BLS Latest",
+      "url": "https://www.bls.gov/feed/bls_latest.rss",
+      "category": "공식"
+    }
   ],
   "refresh_seconds": 90,
   "history_days": 45,
   "additional_symbols": [],
-  "user_agent": "Hermes Research (configure your contact email)"
+  "user_agent": "Hermes Research (configure your contact email)",
+  "fred_key": ""
 }
