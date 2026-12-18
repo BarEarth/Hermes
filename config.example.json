@@ -2,8 +2,6 @@
   "alpaca_key": "",
   "alpaca_secret": "",
   "alpaca_feed": "iex",
-  "x_bearer": "",
-  "x_query": "(stocks OR earnings OR semiconductor OR Nasdaq) lang:en -is:retweet",
   "reddit_token": "",
   "reddit_subreddits": [
     "stocks",
@@ -47,5 +45,33 @@
   "scope": "curated",
   "extra_batch": 240,
   "alpaca_account": "paper",
-  "fred_public_csv": true
+  "fred_public_csv": true,
+  "public_sources": {
+    "bluesky": true,
+    "mastodon": true,
+    "hackernews": true,
+    "gdelt": true
+  },
+  "public_refresh_seconds": 900,
+  "bluesky_queries": [
+    "stock market",
+    "semiconductor",
+    "earnings",
+    "Federal Reserve"
+  ],
+  "mastodon_tags": [
+    "stocks",
+    "finance",
+    "semiconductors",
+    "investing"
+  ],
+  "hackernews_queries": [
+    "semiconductor",
+    "AI infrastructure",
+    "stock market",
+    "earnings"
+  ],
+  "gdelt_queries": [
+    "(\"stock market\" OR earnings OR semiconductor) sourcelang:english"
+  ]
 }
