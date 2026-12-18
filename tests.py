@@ -1,6 +1,6 @@
 import json, tempfile, unittest
 from pathlib import Path
-import server, intelligence, quant, operations, datetime as dt
+import server, intelligence, quant, operations, publicfeeds, datetime as dt
 class TestHermes(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory()
@@ -132,4 +132,43 @@ class TestHermes(unittest.TestCase):
         finally:
             server.PRIVATE,server.PRIVATE_FILE=orig[:2]
             server.CONFIG.clear();server.CONFIG.update(orig[2])
+    def test_bluesky(self):
+        payload={'posts':[{'uri':'at://did:plc:abc/app.bsky.feed.post/123','record':{'text':'$NVDA test','createdAt':'2026-12-18T20:00:00Z'}}]}
+        a=list(publicfeeds.bluesky(payload))[0]
+        self.assertEqual(a['source'],'Bluesky');self.assertEqual(a['time_type'],'publication')
+        self.assertTrue(a['url'].startswith('https://bsky.app/profile/'))
+    def test_mastodon(self):
+        a={'visibility':'public','content':'<p>AI &amp; semiconductor</p>','url':'https://mastodon.social/@test/1','created_at':'2026-12-18T20:00:00Z'}
+        r=list(publicfeeds.mastodon([a,{**a,'visibility':'private'}]))
+        self.assertEqual(len(r),1);self.assertEqual(r[0]['title'],'AI & semiconductor')
+    def test_hn(self):
+        a=list(publicfeeds.hackernews({'hits':[{'objectID':'123','title':'New optical chips','created_at':'2026-12-18T20:00:00Z'}]}))[0]
+        self.assertEqual(a['url'],'https://news.ycombinator.com/item?id=123')
+    def test_gdelt(self):
+        a=list(publicfeeds.gdelt({'articles':[{'url':'https://example.com/story','title':'Earnings','seendate':'20261218T200000Z'}]}))[0]
+        self.assertEqual(a['time_type'],'detected');self.assertEqual(a['ts'],'2026-12-18T20:00:00+00:00')
+        server.insert_news('source','뉴스','Original publication','https://example.com/story','2026-12-18T19:00:00Z')
+        server.insert_news(**a)
+        self.assertEqual(server.dashboard()['news'][0]['source'],'source')
+    def test_x_hidden_and_public_sources(self):
+        server.insert_news('X','커뮤니티','Legacy X','https://x.com/i/web/status/1','2026-12-18T20:00:00Z')
+        server.insert_news('Bluesky','커뮤니티','New source','https://bsky.app/profile/a/post/1','2026-12-18T20:00:00Z')
+        self.assertEqual([r['source'] for r in server.dashboard()['news']],['Bluesky'])
+        names=[a[0] for a in publicfeeds.tasks(server.CONFIG)]
+        self.assertCountEqual(names,['Bluesky','Mastodon','Hacker News','GDELT'])
+        self.assertNotIn('x_bearer',server.settings_view()['credentials'])
+    def test_public_collect_fixture(self):
+        from unittest.mock import patch
+        before=dict(server.STATE);src=dict(server.CONFIG)
+        try:
+            server.STATE.pop('public_attempt',None)
+            server.CONFIG['public_sources']={'bluesky':True,'mastodon':False,'hackernews':False,'gdelt':False}
+            server.CONFIG['bluesky_queries']=['test']
+            payload={'posts':[{'uri':'at://did:plc:abc/app.bsky.feed.post/1','record':{'text':'$NVDA test','createdAt':'2026-12-18T20:00:00Z'}}]}
+            with patch.object(server,'request',return_value=payload) as mock:
+                server.public_collect();server.public_collect()
+                self.assertEqual(mock.call_count,1)
+            self.assertEqual(server.dashboard()['news'][0]['source'],'Bluesky')
+        finally:
+            server.STATE.clear();server.STATE.update(before);server.CONFIG.clear();server.CONFIG.update(src)
 if __name__=='__main__':unittest.main()
