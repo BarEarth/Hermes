@@ -1,6 +1,6 @@
 import json, tempfile, unittest
 from pathlib import Path
-import server, intelligence, datetime as dt
+import server, intelligence, quant, datetime as dt
 class TestHermes(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory()
@@ -55,4 +55,41 @@ class TestHermes(unittest.TestCase):
     def test_missing_date(self):
         server.insert_news('source','공식','No date','https://example.com/no-date',None)
         self.assertIsNone(server.dashboard()['news'][0]['ts'])
+    def test_donchian(self):
+        rows=[{'day':f'2026-11-{i+1:02}','open':10,'high':11,'low':9,'close':10,'volume':100} for i in range(10)]
+        rows[3].update(close=12,high=13)
+        rows[4].update(open=12,high=14,close=13)
+        rows[5].update(open=13,high=14,close=14)
+        r=quant.donchian({'TEST':rows},3,2,10)
+        self.assertEqual(r['count'],1)
+        self.assertEqual(r['trades'][0]['entry'],'2026-11-05')
+        self.assertEqual(r['trades'][0]['exit'],'2026-11-06')
+        self.assertAlmostEqual(r['mean'],(14*.999/(12*1.001)-1)*100)
+        self.assertEqual(quant.donchian({'TEST':rows},3,2,10,end='2026-11-05')['count'],0)
+    def test_indicators(self):
+        rows=[{'day':(dt.date(2026,1,1)+dt.timedelta(days=i)).isoformat(),'close':100+i,'high':101+i,'low':99+i} for i in range(260)]
+        v=quant.series_metrics(rows)
+        self.assertAlmostEqual(v['r20'],(359/339-1)*100)
+        self.assertAlmostEqual(v['ma20'],349.5)
+        self.assertEqual(v['rsi14'],100)
+        self.assertIsNotNone(v['vol20'])
+        self.assertIsNotNone(v['atr14'])
+        self.assertIsNone(quant.series_metrics(rows[:1])['r20'])
+    def test_quality(self):
+        rows=[{'ts':'2026-12-17','source':'A'},{'ts':'2026-12-16','source':'A'},{'ts':'2026-12-17','source':'B'},{'ts':'2026-12-17','source':'A'}]
+        q=quant.session_quality(rows,5)
+        self.assertEqual(q['latest_observed_date'],'2026-12-17')
+        self.assertEqual(q['primary_source'],'A')
+        self.assertEqual(q['primary_count'],2)
+        self.assertEqual(q['old_date_count'],1)
+    def test_provenance(self):
+        p=Path(self.tmp.name)/'x.csv';p.write_text('symbol,date,open,high,low,close,volume\nNVDA,2026-12-15,99,105,98,100,1000\nNVDA,2026-12-16,100,112,99,110,2000\n')
+        server.import_bars(p)
+        x=server.dashboard()['quotes'][0]
+        self.assertEqual(x['bar_sources'],{'CSV import':2})
+        self.assertTrue(x['session_selected'])
+        self.assertIsNotNone(x['collected'])
+    def test_source_log(self):
+        server.status('test','ok','test detail')
+        self.assertEqual(server.dashboard()['source_history'][0]['source'],'test')
 if __name__=='__main__':unittest.main()
